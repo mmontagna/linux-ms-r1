@@ -199,8 +199,8 @@ static int linlondp_platform_probe(struct platform_device *pdev)
 	}
 	pr_info("%s end. match=%p\n", __func__, match);
 	if (!match) {
-		dev_warn(dev, "No display connectors found, falling back to direct bind\n");
-		return linlondp_bind(dev);
+		dev_warn(dev, "No display connectors found (ACPI graph endpoints missing), deferring\n");
+		return -ENODEV;
 	}
 	return component_master_add_with_match(dev, &linlondp_master_ops,
 					       match);
