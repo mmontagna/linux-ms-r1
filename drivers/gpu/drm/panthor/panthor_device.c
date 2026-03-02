@@ -228,42 +228,16 @@ static int panthor_pm_domain_init(struct panthor_device *ptdev)
 	int i, num_domains;
 
 	/*
-	 * Under ACPI, power on the GPU:
-	 * 1. SMC SCMI powers GPU domain 21 via TFA
-	 * 2. GPUP power resource _ON configures RCSU power gates
-	 *    and IDM non-secure access (DMRP doorbell sequence)
-	 *
-	 * The SMC SCMI call alone is NOT sufficient — without the
-	 * IDM doorbell, GPU register reads cause SError.
+	 * Under ACPI, power on the GPU domain via raw SMC SCMI to TFA.
+	 * IDM non-secure access is configured separately after reset
+	 * (see sky1_idm_configure below).
 	 */
 	if (!ptdev->base.dev->of_node) {
 		if (panthor_is_sky1(ptdev)) {
-			acpi_handle gpup_handle;
-			acpi_status status;
-
 			err = sky1_smc_scmi_power_set(ptdev->base.dev,
 						      SKY1_PD_GPU, 0);
 			if (err)
 				return err;
-
-			/* Invoke GPUP power resource _ON for IDM config */
-			status = acpi_get_handle(NULL,
-						 "\\_SB_.GPUP.PPRS._ON",
-						 &gpup_handle);
-			if (ACPI_SUCCESS(status)) {
-				status = acpi_evaluate_object(gpup_handle,
-							     NULL, NULL, NULL);
-				if (ACPI_FAILURE(status))
-					dev_warn(ptdev->base.dev,
-						 "GPUP._ON failed: %s\n",
-						 acpi_format_exception(status));
-				else
-					dev_info(ptdev->base.dev,
-						 "GPUP power resource _ON invoked\n");
-			} else {
-				dev_warn(ptdev->base.dev,
-					 "GPUP power resource not found\n");
-			}
 		}
 		return 0;
 	}
@@ -588,13 +562,65 @@ int panthor_device_init(struct panthor_device *ptdev)
 		}
 
 		if (ptdev->sky1_rcsu_reg) {
-			u32 pgctrl;
+			u32 pgctrl, val;
+			int idm_timeout = 100000;
 
+			/* Set RCSU PGCTRL bits 2-12 (power/clock gates)
+			 * plus BIT(0) (qchannel clock gate enable).
+			 * This matches what ACPI GPUP._ON does.
+			 */
 			pgctrl = readl(ptdev->sky1_rcsu_reg + 0x218);
-			pgctrl |= BIT(0);  /* QCHANNEL_CLOCK_GATE_ENABLE */
+			drm_info(&ptdev->base, "PGCTRL before: 0x%08x\n", pgctrl);
+			pgctrl |= 0x1FFC | BIT(0);
 			writel(pgctrl, ptdev->sky1_rcsu_reg + 0x218);
+			udelay(5);
+			drm_info(&ptdev->base, "PGCTRL after: 0x%08x\n",
+				 readl(ptdev->sky1_rcsu_reg + 0x218));
 
-			drm_info(&ptdev->base, "qchannel clock gating enabled\n");
+			/*
+			 * IDM doorbell sequence (from DSDT DMRP method):
+			 * Configure non-secure access so Linux can read
+			 * GPU registers without SError.
+			 *
+			 * Must happen AFTER reset — reset may clear IDM state.
+			 */
+
+			/* 1. Wait for BUSY to clear (bits 16-31) */
+			val = readl(ptdev->sky1_rcsu_reg + 0x18);
+			drm_info(&ptdev->base, "IDM BUSY: 0x%08x\n", val);
+			while (((val >> 16) & 0xFFFF) && idm_timeout > 0) {
+				udelay(1);
+				val = readl(ptdev->sky1_rcsu_reg + 0x18);
+				idm_timeout--;
+			}
+			if (idm_timeout <= 0)
+				drm_warn(&ptdev->base, "IDM BUSY timeout!\n");
+
+			/* 2. Write ENBL = 1 (grant non-secure access) */
+			writel(1, ptdev->sky1_rcsu_reg + 0x14);
+			drm_info(&ptdev->base, "IDM ENBL written: 1\n");
+
+			/* 3. Wait for PASS bits 1-2 to be 0x03 */
+			idm_timeout = 100000;
+			val = readl(ptdev->sky1_rcsu_reg + 0x10);
+			drm_info(&ptdev->base, "IDM PASS initial: 0x%08x\n", val);
+			while (((val >> 1) & 0x03) != 0x03 && idm_timeout > 0) {
+				udelay(1);
+				val = readl(ptdev->sky1_rcsu_reg + 0x10);
+				idm_timeout--;
+			}
+			if (idm_timeout <= 0)
+				drm_warn(&ptdev->base,
+					 "IDM PASS timeout! val=0x%08x\n", val);
+			else
+				drm_info(&ptdev->base,
+					 "IDM PASS ok: 0x%08x\n", val);
+
+			/* 4. Clear ENBL */
+			writel(0, ptdev->sky1_rcsu_reg + 0x14);
+
+			drm_info(&ptdev->base,
+				 "IDM doorbell complete, GPU registers should be accessible\n");
 		}
 	}
 
