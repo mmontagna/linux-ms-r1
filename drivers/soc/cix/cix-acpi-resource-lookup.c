@@ -328,11 +328,19 @@ static int acpi_resource_lookup_device(acpi_handle handle, void *data)
 		dev_dbg(dev, "device link lookup handle failed for %s\n",
 			acpi_device_hid(acpi_fetch_acpi_dev(handle)));
 
-	ret = acpi_res_lookup_eval(handle, "CLKT",
-				   clock_dependency_handle, dev);
-	if (ret < 0 && ret != -ENODEV)
-		dev_dbg(dev, "clock dependency handle failed for %s\n",
-			acpi_device_hid(acpi_fetch_acpi_dev(handle)));
+	/*
+	 * CLKT creates device_link to CIXHA010 clock provider.
+	 * Skip if the clock provider driver is not available —
+	 * otherwise all consumers get stuck in deferred probe.
+	 */
+	if (bus_find_device_by_name(&platform_bus_type, NULL, "CIXHA010:00") &&
+	    IS_ENABLED(CONFIG_CIX_CLK_SKY1_ACPI)) {
+		ret = acpi_res_lookup_eval(handle, "CLKT",
+					   clock_dependency_handle, dev);
+		if (ret < 0 && ret != -ENODEV)
+			dev_dbg(dev, "clock dependency handle failed for %s\n",
+				acpi_device_hid(acpi_fetch_acpi_dev(handle)));
+	}
 
 	return 0;
 }
