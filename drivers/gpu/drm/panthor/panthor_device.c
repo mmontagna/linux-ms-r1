@@ -228,17 +228,42 @@ static int panthor_pm_domain_init(struct panthor_device *ptdev)
 	int i, num_domains;
 
 	/*
-	 * Under ACPI, power on the GPU domain via raw SMC SCMI to TFA.
-	 * This replicates what smc_devpd does under DT: sends
-	 * POWER_STATE_SET for SKY1_PD_GPU, which powers the domain
-	 * and configures IDM non-secure access permissions.
+	 * Under ACPI, power on the GPU:
+	 * 1. SMC SCMI powers GPU domain 21 via TFA
+	 * 2. GPUP power resource _ON configures RCSU power gates
+	 *    and IDM non-secure access (DMRP doorbell sequence)
+	 *
+	 * The SMC SCMI call alone is NOT sufficient — without the
+	 * IDM doorbell, GPU register reads cause SError.
 	 */
 	if (!ptdev->base.dev->of_node) {
 		if (panthor_is_sky1(ptdev)) {
+			acpi_handle gpup_handle;
+			acpi_status status;
+
 			err = sky1_smc_scmi_power_set(ptdev->base.dev,
 						      SKY1_PD_GPU, 0);
 			if (err)
 				return err;
+
+			/* Invoke GPUP power resource _ON for IDM config */
+			status = acpi_get_handle(NULL,
+						 "\\_SB_.GPUP.PPRS._ON",
+						 &gpup_handle);
+			if (ACPI_SUCCESS(status)) {
+				status = acpi_evaluate_object(gpup_handle,
+							     NULL, NULL, NULL);
+				if (ACPI_FAILURE(status))
+					dev_warn(ptdev->base.dev,
+						 "GPUP._ON failed: %s\n",
+						 acpi_format_exception(status));
+				else
+					dev_info(ptdev->base.dev,
+						 "GPUP power resource _ON invoked\n");
+			} else {
+				dev_warn(ptdev->base.dev,
+					 "GPUP power resource not found\n");
+			}
 		}
 		return 0;
 	}
