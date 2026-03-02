@@ -309,6 +309,9 @@ static int panthor_resets_init(struct panthor_device *ptdev)
 		return dev_err_probe(ptdev->base.dev, PTR_ERR(ptdev->gpu_reset),
 				     "failed to get gpu_reset\n");
 
+	drm_info(&ptdev->base, "gpu_reset: %s\n",
+		 ptdev->gpu_reset ? "found" : "NULL (reset will be skipped)");
+
 	return 0;
 }
 
@@ -534,6 +537,11 @@ int panthor_device_init(struct panthor_device *ptdev)
 	 * 5. Qchannel clock gating enable
 	 */
 	if (panthor_is_sky1(ptdev)) {
+		drm_info(&ptdev->base,
+			 "Sky1 init: gpu_reset=%p sky1_rcsu_reg=%p iomem=%p phys=0x%llx\n",
+			 ptdev->gpu_reset, ptdev->sky1_rcsu_reg,
+			 ptdev->iomem, (u64)ptdev->phys_addr);
+
 		if (ptdev->gpu_reset) {
 			ret = reset_control_assert(ptdev->gpu_reset);
 			if (ret) {
@@ -548,7 +556,10 @@ int panthor_device_init(struct panthor_device *ptdev)
 				dev_err(ptdev->base.dev, "GPU reset deassert failed: %d\n", ret);
 				goto err_rpm_put;
 			}
-
+			drm_info(&ptdev->base, "GPU reset assert/deassert done\n");
+		} else {
+			drm_warn(&ptdev->base,
+				 "gpu_reset is NULL — skipping reset, GPU registers may be inaccessible!\n");
 		}
 
 		if (ptdev->sky1_rcsu_reg) {
@@ -558,7 +569,7 @@ int panthor_device_init(struct panthor_device *ptdev)
 			pgctrl |= BIT(0);  /* QCHANNEL_CLOCK_GATE_ENABLE */
 			writel(pgctrl, ptdev->sky1_rcsu_reg + 0x218);
 
-			dev_dbg(ptdev->base.dev, "qchannel clock gating enabled\n");
+			drm_info(&ptdev->base, "qchannel clock gating enabled\n");
 		}
 	}
 
