@@ -111,12 +111,18 @@ static int reset_lookup_handle(acpi_handle handle,
 			devm_kstrdup(dev, el[3].string.pointer, GFP_KERNEL)
 			: NULL;
 
-		if (!lookup->provider || (!lookup->dev_id && !lookup->con_id))
+		if (!lookup->provider || (!lookup->dev_id && !lookup->con_id)) {
+			dev_warn(data, "rst lookup skip: prov[%s] dev[%s] con[%s] for %s\n",
+				 lookup->provider ?: "NULL",
+				 lookup->dev_id ?: "NULL",
+				 lookup->con_id ?: "NULL",
+				 acpi_device_hid(adev));
 			continue;
+		}
 
 		reset_controller_add_lookup(lookup, 1);
 
-		dev_dbg(&adev->dev,
+		dev_info(data,
 			"rst lookup: prov[%s] idx[%llu] dev[%s] con[%s]\n",
 			lookup->provider, el[1].integer.value,
 			lookup->dev_id, lookup->con_id);
