@@ -161,7 +161,7 @@ static int panthor_clk_init(struct panthor_device *ptdev)
 				     PTR_ERR(ptdev->clks.core),
 				     "get 'gpu_clk_core' clock failed");
 	if (!ptdev->clks.core) {
-		ptdev->clks.core = devm_clk_get(ptdev->base.dev, NULL);
+		ptdev->clks.core = devm_clk_get_optional(ptdev->base.dev, NULL);
 		if (IS_ERR(ptdev->clks.core))
 			return dev_err_probe(ptdev->base.dev,
 					     PTR_ERR(ptdev->clks.core),
