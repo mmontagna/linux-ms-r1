@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0
 snd-hda-intel-y := intel.o
 snd-hda-tegra-y := tegra.o
-snd-hda-cix-ipbloq-y := cix-ipbloq.o
+snd-hda-cix-ipbloq-y := hda_cix_ipbloq.o
 snd-hda-acpi-y := acpi.o
 
 subdir-ccflags-y += -I$(src)/../common
