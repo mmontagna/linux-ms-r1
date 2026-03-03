@@ -340,7 +340,7 @@ static int acpi_resource_lookup_device(acpi_handle handle, void *data)
 	 * otherwise all consumers get stuck in deferred probe.
 	 */
 	if (bus_find_device_by_name(&platform_bus_type, NULL, "CIXHA010:00") &&
-	    IS_ENABLED(CONFIG_CIX_CLK_SKY1_ACPI)) {
+	    IS_ENABLED(CONFIG_CLK_SKY1_ACPI)) {
 		ret = acpi_res_lookup_eval(handle, "CLKT",
 					   clock_dependency_handle, dev);
 		if (ret < 0 && ret != -ENODEV)
