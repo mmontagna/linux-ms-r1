@@ -569,9 +569,17 @@ static int cix_mbox_probe(struct platform_device *pdev)
 		return -ENOMEM;
 
 	priv->dev = dev;
-	priv->base = devm_platform_get_and_ioremap_resource(pdev, 0, &res);
-	if (IS_ERR(priv->base))
-		return PTR_ERR(priv->base);
+	/*
+	 * Use devm_ioremap() instead of devm_ioremap_resource() because
+	 * SCMI shared memory regions (CIXHA005) overlap the base of
+	 * mailbox MMIO regions, causing -EBUSY under ACPI.
+	 */
+	res = platform_get_resource(pdev, IORESOURCE_MEM, 0);
+	if (!res)
+		return -EINVAL;
+	priv->base = devm_ioremap(dev, res->start, resource_size(res));
+	if (!priv->base)
+		return -ENOMEM;
 
 	/*
 	 * The first 0x80 bytes of the register space of the cix mailbox controller
