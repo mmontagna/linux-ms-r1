@@ -1597,7 +1597,6 @@ MODULE_DEVICE_TABLE(of, d350_of_match);
 #ifdef CONFIG_ACPI
 static const struct acpi_device_id d350_acpi_match[] = {
 	{ "CIXH1006", 0 },
-	{ "CIXHA014", 0 },
 	{ }
 };
 MODULE_DEVICE_TABLE(acpi, d350_acpi_match);
