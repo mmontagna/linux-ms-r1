@@ -562,66 +562,29 @@ int panthor_device_init(struct panthor_device *ptdev)
 		}
 
 		if (ptdev->sky1_rcsu_reg) {
-			u32 pgctrl, val;
-			int idm_timeout = 100000;
+			u32 pgctrl;
 
-			/* Set RCSU PGCTRL bits 2-12 (power/clock gates)
-			 * plus BIT(0) (qchannel clock gate enable).
-			 * This matches what ACPI GPUP._ON does.
-			 */
+			/* Set RCSU PGCTRL BIT(0) (qchannel clock gate enable) */
 			pgctrl = readl(ptdev->sky1_rcsu_reg + 0x218);
 			drm_info(&ptdev->base, "PGCTRL before: 0x%08x\n", pgctrl);
-			pgctrl |= 0x1FFC | BIT(0);
+			pgctrl |= BIT(0);
 			writel(pgctrl, ptdev->sky1_rcsu_reg + 0x218);
 			udelay(5);
 			drm_info(&ptdev->base, "PGCTRL after: 0x%08x\n",
 				 readl(ptdev->sky1_rcsu_reg + 0x218));
-
-			/*
-			 * IDM doorbell sequence (from DSDT DMRP method):
-			 * Configure non-secure access so Linux can read
-			 * GPU registers without SError.
-			 *
-			 * Must happen AFTER reset — reset may clear IDM state.
-			 */
-
-			/* 1. Wait for BUSY to clear (bits 16-31) */
-			val = readl(ptdev->sky1_rcsu_reg + 0x18);
-			drm_info(&ptdev->base, "IDM BUSY: 0x%08x\n", val);
-			while (((val >> 16) & 0xFFFF) && idm_timeout > 0) {
-				udelay(1);
-				val = readl(ptdev->sky1_rcsu_reg + 0x18);
-				idm_timeout--;
-			}
-			if (idm_timeout <= 0)
-				drm_warn(&ptdev->base, "IDM BUSY timeout!\n");
-
-			/* 2. Write ENBL = 1 (grant non-secure access) */
-			writel(1, ptdev->sky1_rcsu_reg + 0x14);
-			drm_info(&ptdev->base, "IDM ENBL written: 1\n");
-
-			/* 3. Wait for PASS bits 1-2 to be 0x03 */
-			idm_timeout = 100000;
-			val = readl(ptdev->sky1_rcsu_reg + 0x10);
-			drm_info(&ptdev->base, "IDM PASS initial: 0x%08x\n", val);
-			while (((val >> 1) & 0x03) != 0x03 && idm_timeout > 0) {
-				udelay(1);
-				val = readl(ptdev->sky1_rcsu_reg + 0x10);
-				idm_timeout--;
-			}
-			if (idm_timeout <= 0)
-				drm_warn(&ptdev->base,
-					 "IDM PASS timeout! val=0x%08x\n", val);
-			else
-				drm_info(&ptdev->base,
-					 "IDM PASS ok: 0x%08x\n", val);
-
-			/* 4. Clear ENBL */
-			writel(0, ptdev->sky1_rcsu_reg + 0x14);
-
-			drm_info(&ptdev->base,
-				 "IDM doorbell complete, GPU registers should be accessible\n");
 		}
+	}
+
+	/* Diagnostic: try reading GPU_ID before panthor_hw_init.
+	 * If this causes SError, we know registers are still inaccessible.
+	 */
+	if (ptdev->iomem) {
+		u32 gpu_id;
+
+		drm_info(&ptdev->base, "About to read GPU_ID at %p (phys 0x%llx)\n",
+			 ptdev->iomem, (u64)ptdev->phys_addr);
+		gpu_id = readl(ptdev->iomem);
+		drm_info(&ptdev->base, "GPU_ID = 0x%08x\n", gpu_id);
 	}
 
 	ret = panthor_hw_init(ptdev);
