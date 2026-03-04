@@ -338,6 +338,33 @@ static int cdns_gpio_probe(struct platform_device *pdev)
 	cgpio->has_sky1_pdc = !!device_get_match_data(&pdev->dev);
 
 	/*
+	 * Clock and reset must be set up before any register access,
+	 * otherwise the device may be clock-gated and reads will SError.
+	 */
+	cgpio->pclk = devm_clk_get_optional(&pdev->dev, NULL);
+	if (IS_ERR(cgpio->pclk)) {
+		ret = PTR_ERR(cgpio->pclk);
+		dev_err(&pdev->dev, "Failed to get clock: %d\n", ret);
+		return ret;
+	}
+
+	if (cgpio->pclk) {
+		ret = clk_prepare_enable(cgpio->pclk);
+		if (ret) {
+			dev_err(&pdev->dev, "Failed to enable clock: %d\n", ret);
+			return ret;
+		}
+	}
+
+	/* Optional reset control */
+	cgpio->rst = devm_reset_control_get_optional_shared(&pdev->dev, NULL);
+	if (IS_ERR(cgpio->rst)) {
+		ret = PTR_ERR(cgpio->rst);
+		dev_err(&pdev->dev, "Failed to get reset: %d\n", ret);
+		goto err_disable_clk;
+	}
+
+	/*
 	 * Set all pins as inputs by default, otherwise:
 	 * gpiochip_lock_as_irq:
 	 * tried to flag a GPIO set as output for IRQ
@@ -370,30 +397,6 @@ static int cdns_gpio_probe(struct platform_device *pdev)
 	cgpio->gen_gc.gc.owner = THIS_MODULE;
 	cgpio->gen_gc.gc.request = cdns_gpio_request;
 	cgpio->gen_gc.gc.free = cdns_gpio_free;
-
-	/* Clock - use optional for manual PM control */
-	cgpio->pclk = devm_clk_get_optional(&pdev->dev, NULL);
-	if (IS_ERR(cgpio->pclk)) {
-		ret = PTR_ERR(cgpio->pclk);
-		dev_err(&pdev->dev, "Failed to get clock: %d\n", ret);
-		goto err_revert_dir;
-	}
-
-	if (cgpio->pclk) {
-		ret = clk_prepare_enable(cgpio->pclk);
-		if (ret) {
-			dev_err(&pdev->dev, "Failed to enable clock: %d\n", ret);
-			goto err_revert_dir;
-		}
-	}
-
-	/* Optional reset control */
-	cgpio->rst = devm_reset_control_get_optional_shared(&pdev->dev, NULL);
-	if (IS_ERR(cgpio->rst)) {
-		ret = PTR_ERR(cgpio->rst);
-		dev_err(&pdev->dev, "Failed to get reset: %d\n", ret);
-		goto err_disable_clk;
-	}
 
 	/* Optional irq_chip support */
 	irq = platform_get_irq_optional(pdev, 0);
