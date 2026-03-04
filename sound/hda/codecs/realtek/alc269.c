@@ -6331,11 +6331,12 @@ static const struct hda_fixup alc269_fixups[] = {
 	[ALC269_FIXUP_CIX_MSR1] = {
 		.type = HDA_FIXUP_PINS,
 		.v.pins = (const struct hda_pintbl[]) {
-			/* Set NO_PRESENCE bit so jacks are always available */
-			{ 0x14, 0x01014130 }, /* Line Out: add no-presence */
-			{ 0x18, 0x01a19950 }, /* Rear Mic: add no-presence */
-			{ 0x19, 0x02a19180 }, /* Front Mic: add no-presence */
-			{ 0x1a, 0x0181315f }, /* Line In: add no-presence */
+			/* Physical jack is on pin 0x15 (HP), not 0x14 (Line Out) */
+			{ 0x14, 0x411111f0 }, /* Line Out: not connected */
+			{ 0x15, 0x02214110 }, /* HP Out: front jack, no presence */
+			{ 0x18, 0x01a19950 }, /* Rear Mic: no presence */
+			{ 0x19, 0x02a19180 }, /* Front Mic: no presence */
+			{ 0x1a, 0x0181315f }, /* Line In: no presence */
 			{ }
 		},
 		.chained = true,
