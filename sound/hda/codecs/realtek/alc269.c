@@ -3817,6 +3817,7 @@ enum {
 	ALC288_FIXUP_SURFACE_SWAP_DACS,
 	ALC236_FIXUP_HP_MUTE_LED_MICMUTE_GPIO,
 	ALC256_FIXUP_CIX_PHECDA,
+	ALC269_FIXUP_CIX_MSR1,
 };
 
 /* A special fixup for Lenovo C940 and Yoga Duet 7;
@@ -6327,6 +6328,19 @@ static const struct hda_fixup alc269_fixups[] = {
 		.type = HDA_FIXUP_FUNC,
 		.v.func = alc_fixup_cix_phecda,
 	},
+	[ALC269_FIXUP_CIX_MSR1] = {
+		.type = HDA_FIXUP_PINS,
+		.v.pins = (const struct hda_pintbl[]) {
+			/* Set NO_PRESENCE bit so jacks are always available */
+			{ 0x14, 0x01014130 }, /* Line Out: add no-presence */
+			{ 0x18, 0x01a19950 }, /* Rear Mic: add no-presence */
+			{ 0x19, 0x02a19180 }, /* Front Mic: add no-presence */
+			{ 0x1a, 0x0181315f }, /* Line In: add no-presence */
+			{ }
+		},
+		.chained = true,
+		.chain_id = ALC256_FIXUP_CIX_PHECDA,
+	},
 };
 
 static const struct hda_quirk alc269_fixup_tbl[] = {
@@ -7053,6 +7067,7 @@ static const struct hda_quirk alc269_fixup_tbl[] = {
 	SND_PCI_QUIRK(0x10ec, 0x124c, "Intel Reference board", ALC295_FIXUP_CHROME_BOOK),
 	SND_PCI_QUIRK(0x10ec, 0x1252, "Intel Reference board", ALC295_FIXUP_CHROME_BOOK),
 	SND_PCI_QUIRK(0x10ec, 0x1254, "Intel Reference board", ALC295_FIXUP_CHROME_BOOK),
+	SND_PCI_QUIRK(0x10ec, 0x0269, "MinisForum MS-R1", ALC269_FIXUP_CIX_MSR1),
 	SND_PCI_QUIRK(0x10ec, 0x129e, "CIX Sky1 Phecda Board", ALC256_FIXUP_CIX_PHECDA),
 	SND_PCI_QUIRK(0x10ec, 0x12cc, "Intel Reference board", ALC295_FIXUP_CHROME_BOOK),
 	SND_PCI_QUIRK(0x10ec, 0x12f6, "Intel Reference board", ALC295_FIXUP_CHROME_BOOK),
@@ -7595,6 +7610,7 @@ static const struct hda_model_fixup alc269_fixup_models[] = {
 	{.id = ALC285_FIXUP_HP_GPIO_AMP_INIT, .name = "alc285-hp-amp-init"},
 	{.id = ALC236_FIXUP_LENOVO_INV_DMIC, .name = "alc236-fixup-lenovo-inv-mic"},
 	{.id = ALC2XX_FIXUP_HEADSET_MIC, .name = "alc2xx-fixup-headset-mic"},
+	{.id = ALC269_FIXUP_CIX_MSR1, .name = "cix-msr1"},
 	{}
 };
 #define ALC225_STANDARD_PINS \
