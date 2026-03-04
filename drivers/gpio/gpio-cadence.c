@@ -315,6 +315,25 @@ static int cdns_gpio_probe(struct platform_device *pdev)
 	u32 num_gpios = 32;
 	u32 io_mask = 0;
 
+	/*
+	 * On ACPI platforms without full power domain support, only probe
+	 * GPIO instances that are known to be accessible.  GPI3 (UID 3)
+	 * is needed for HDA codec power control.
+	 */
+	if (has_acpi_companion(&pdev->dev)) {
+		unsigned long long uid;
+		acpi_status status;
+
+		status = acpi_evaluate_integer(ACPI_HANDLE(&pdev->dev),
+					       "_UID", NULL, &uid);
+		if (ACPI_SUCCESS(status) && uid != 3) {
+			dev_info(&pdev->dev,
+				 "skipping GPIO UID %llu (no power domain)\n",
+				 uid);
+			return -ENODEV;
+		}
+	}
+
 	cgpio = devm_kzalloc(&pdev->dev, sizeof(*cgpio), GFP_KERNEL);
 	if (!cgpio)
 		return -ENOMEM;
