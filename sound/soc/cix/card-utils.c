@@ -667,7 +667,7 @@ int cix_card_parse_acpi(struct cix_asoc_card *priv)
 	struct snd_soc_dai_link *links;
 	struct snd_soc_dai_link_component *comps;
 	struct dai_link_info *link_info;
-	int i;
+	int i, n = 0;
 
 	card->name = "cix_sky1";
 
@@ -687,21 +687,46 @@ int cix_card_parse_acpi(struct cix_asoc_card *priv)
 		return -ENOMEM;
 
 	for (i = 0; i < SKY1_HDMI_LINKS; i++) {
-		struct snd_soc_dai_link_component *cpu = &comps[i * 3];
-		struct snd_soc_dai_link_component *codec = &comps[i * 3 + 1];
-		struct snd_soc_dai_link_component *plat = &comps[i * 3 + 2];
-		struct snd_soc_dai_link *link = &links[i];
+		struct snd_soc_dai_link_component *cpu = &comps[n * 3];
+		struct snd_soc_dai_link_component *codec = &comps[n * 3 + 1];
+		struct snd_soc_dai_link_component *plat = &comps[n * 3 + 2];
+		struct snd_soc_dai_link *link = &links[n];
+		struct device *i2s_dev, *codec_dev;
+		const char *codec_name;
+
+		/* Skip links where the I2S controller doesn't exist */
+		i2s_dev = bus_find_device_by_name(&platform_bus_type, NULL,
+						  sky1_hdmi_topology[i].i2s_name);
+		if (!i2s_dev) {
+			dev_dbg(dev, "skip %s: no I2S device %s\n",
+				sky1_hdmi_topology[i].stream,
+				sky1_hdmi_topology[i].i2s_name);
+			continue;
+		}
+		put_device(i2s_dev);
+
+		/* Skip links where the HDMI codec doesn't exist */
+		codec_name = devm_kasprintf(dev, GFP_KERNEL,
+					    "hdmi-audio-codec.%d",
+					    sky1_hdmi_topology[i].codec_id);
+		if (!codec_name)
+			return -ENOMEM;
+
+		codec_dev = bus_find_device_by_name(&platform_bus_type, NULL,
+						    codec_name);
+		if (!codec_dev) {
+			dev_dbg(dev, "skip %s: no codec %s\n",
+				sky1_hdmi_topology[i].stream, codec_name);
+			continue;
+		}
+		put_device(codec_dev);
 
 		/* CPU DAI: I2S MC playback */
 		cpu->name = sky1_hdmi_topology[i].i2s_name;
 		cpu->dai_name = "i2s-mc-aif1";
 
 		/* Codec DAI: hdmi-audio-codec */
-		codec->name = devm_kasprintf(dev, GFP_KERNEL,
-					     "hdmi-audio-codec.%d",
-					     sky1_hdmi_topology[i].codec_id);
-		if (!codec->name)
-			return -ENOMEM;
+		codec->name = codec_name;
 		codec->dai_name = "i2s-hifi";
 
 		/* Platform: DMA is co-located with CPU */
@@ -716,7 +741,7 @@ int cix_card_parse_acpi(struct cix_asoc_card *priv)
 
 		link->name = sky1_hdmi_topology[i].stream;
 		link->stream_name = sky1_hdmi_topology[i].stream;
-		link->id = i;
+		link->id = n;
 
 		link->dai_fmt = SND_SOC_DAIFMT_I2S | SND_SOC_DAIFMT_IB_NF |
 				SND_SOC_DAIFMT_CBC_CFC;
@@ -726,16 +751,25 @@ int cix_card_parse_acpi(struct cix_asoc_card *priv)
 		link->trigger_stop = SND_SOC_TRIGGER_ORDER_LDC;
 
 		/* HDMI/DP output jack detection */
-		link_info[i].jack_pin[JACK_DPOUT].pin =
-			devm_kasprintf(dev, GFP_KERNEL, "HDMI/DP,pcm=%d", i);
-		if (!link_info[i].jack_pin[JACK_DPOUT].pin)
+		link_info[n].jack_pin[JACK_DPOUT].pin =
+			devm_kasprintf(dev, GFP_KERNEL, "HDMI/DP,pcm=%d", n);
+		if (!link_info[n].jack_pin[JACK_DPOUT].pin)
 			return -ENOMEM;
-		link_info[i].jack_pin[JACK_DPOUT].mask = SND_JACK_LINEOUT;
-		link_info[i].jack_det_mask = JACK_MASK_DPOUT;
+		link_info[n].jack_pin[JACK_DPOUT].mask = SND_JACK_LINEOUT;
+		link_info[n].jack_det_mask = JACK_MASK_DPOUT;
+
+		dev_info(dev, "link %d: %s -> %s\n", n,
+			 sky1_hdmi_topology[i].i2s_name, codec_name);
+		n++;
+	}
+
+	if (!n) {
+		dev_err(dev, "no HDMI/DP audio links found\n");
+		return -ENODEV;
 	}
 
 	card->dai_link = links;
-	card->num_links = SKY1_HDMI_LINKS;
+	card->num_links = n;
 	card->suspend_post = cix_card_suspend_post;
 	card->resume_pre = cix_card_resume_pre;
 	priv->link_info = link_info;
