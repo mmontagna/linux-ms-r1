@@ -143,6 +143,24 @@ sudo reboot
    `mt7921_phy0-pci-6100` hwmon. It kills the WiFi radio. If it happens:
    `sudo modprobe -r mt7921e && sudo modprobe mt7921e`
 
+## Deployment Notes
+
+HDMI/DP audio requires a PipeWire quantum of 2048 to avoid stutter. This is
+a userspace config, not part of the kernel. On new installs, copy the drop-in:
+
+```bash
+sudo mkdir -p /etc/pipewire/pipewire.conf.d
+sudo tee /etc/pipewire/pipewire.conf.d/10-quantum.conf <<'EOF'
+context.properties = {
+    default.clock.quantum = 2048
+    default.clock.min-quantum = 1024
+    default.clock.max-quantum = 4096
+}
+EOF
+```
+
+This applies system-wide to all users. PipeWire picks it up on next restart.
+
 ## Single Module Replacement (without full rebuild)
 
 If you only changed one driver and want to avoid a full reboot cycle:
