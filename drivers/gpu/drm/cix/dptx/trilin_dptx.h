@@ -393,6 +393,7 @@ struct trilin_dp_psr {
 	bool singleframeupdate;
 	bool psr2_enabled;
 	bool main_link_keep_active;
+	bool link_retrain;
 };
 
 /**
@@ -422,6 +423,7 @@ struct trilin_dp {
 	struct trilin_encoder encoder; //for sst
 	struct trilin_connector connector; //for sst
 	struct drm_panel *edp_panel;
+	struct drm_bridge *next_bridge;
 	struct device *dev;
 	struct trilin_dpsub *dpsub;
 	struct drm_device **drm;
@@ -447,6 +449,7 @@ struct trilin_dp {
 	enum drm_connector_status status;
 	bool enabled;
 	bool psr_default_on;
+	bool psr_config_on;
 	bool fasttrain_default_on;
 	bool mst_default_on;
 	u32 cfg_adapter_port;
@@ -568,6 +571,7 @@ void trilin_dp_connector_debugfs_init(struct drm_connector *connector,
 				      struct dentry *root);
 
 int trilin_dp_pm_prepare(struct trilin_dp *dp);
+int trilin_dp_pm_resume_early(struct trilin_dp *dp);
 int trilin_dp_pm_complete(struct trilin_dp *dp);
 int trilin_dp_hpd_config_cb(struct trilin_dp *dp);
 int trilin_dp_deinit_config(struct trilin_dp *dp);

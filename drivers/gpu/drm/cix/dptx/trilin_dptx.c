@@ -16,10 +16,14 @@
 //	along with this program. If not, see <http://www.gnu.org/licenses/>.
 //------------------------------------------------------------------------------
 
+#include <drm/drm_atomic.h>
 #include <drm/drm_atomic_helper.h>
+#include <drm/drm_atomic_uapi.h>
 #include <drm/drm_crtc.h>
 #include <drm/drm_device.h>
+#include <drm/drm_drv.h>
 #include <drm/drm_edid.h>
+#include <drm/drm_modeset_lock.h>
 #include <drm/drm_panel.h>
 #include <drm/drm_managed.h>
 #include <drm/drm_modes.h>
@@ -40,6 +44,7 @@
 #include <linux/reset.h>
 #include <linux/kernel.h>
 #include <linux/clk-provider.h>
+#include <linux/workqueue.h>
 
 #include "trilin_dptx_reg.h"
 #include "trilin_host_tmr.h"
@@ -115,7 +120,6 @@ static void trilin_link_rate_update(struct trilin_dp *dp, u32 reg)
 	union phy_configure_opts opts = { 0 };
 	struct trilin_phy_t *phy = &dp->phy;
 	u8 lanes, max_lanes = dp->link_config.max_lanes;
-	int ret;
 
 	if (IS_ERR_OR_NULL(phy->base)) {
 		lanes = max_lanes;
@@ -131,7 +135,7 @@ static void trilin_link_rate_update(struct trilin_dp *dp, u32 reg)
 	opts.dp.set_rate = 1;
 
 	if (phy->phy_ops)
-		ret = phy->phy_ops->configure(dp, &opts);
+		phy->phy_ops->configure(dp, &opts);
 }
 
 /**
@@ -689,7 +693,7 @@ end:
  *
  * Train the link by downshifting the link rate if training is not successful.
  */
-int trilin_dp_train_loop(struct trilin_dp *dp)
+static int trilin_dp_train_loop(struct trilin_dp *dp)
 {
 	struct trilin_dp_mode *mode = &dp->mode;
 	u8 bw_cur, bw = mode->bw_code;
@@ -1191,6 +1195,7 @@ static void trilin_dp_psr_init_dpcd(struct trilin_dp *dp)
 
 	dp->caps.psr_sink_support = true;
 	dp->psr.main_link_keep_active = false;
+	dp->psr.link_retrain = false;
 
 	if (dp->psr_dpcd[0] == DP_PSR2_WITH_Y_COORD_IS_SUPPORTED) {
 		y_req = dp->psr_dpcd[1] & DP_PSR2_SU_Y_COORDINATE_REQUIRED;
@@ -1202,13 +1207,13 @@ static void trilin_dp_psr_init_dpcd(struct trilin_dp *dp)
 		dp->caps.psr2_sink_support = y_req && alpm;
 	}
 
-	if (!dp->caps.psr2_sink_support) {
-		drm_dp_dpcd_readb(&dp->aux, DP_PSR_CAPS, &psr_caps);
-		if (psr_caps != DP_PSR_NO_TRAIN_ON_EXIT) {
-			DP_INFO("PSR needs TRAIN_ON_EXIT");
-			dp->psr.main_link_keep_active = true;
-		}
-	}
+	/* For eDP panels that don't support fast training, keep main link active */
+	if (!dp->caps.fast_training)
+		dp->psr.main_link_keep_active = true;
+
+	drm_dp_dpcd_readb(&dp->aux, DP_PSR_CAPS, &psr_caps);
+	if (!(psr_caps & DP_PSR_NO_TRAIN_ON_EXIT) && !dp->caps.psr2_sink_support)
+		dp->psr.link_retrain = true;
 
 	if (drm_dp_dpcd_readb(&dp->aux,
 		DP_SYNCHRONIZATION_LATENCY_IN_SINK, &val) == 1)
@@ -1217,7 +1222,8 @@ static void trilin_dp_psr_init_dpcd(struct trilin_dp *dp)
 		DP_DEBUG("Unable to get sink synchronization latency, assuming 8 frames\n");
 
 	dp->psr.sink_sync_latency = val;
-	DP_INFO("Panel Supports PSR %s", dp->caps.psr2_sink_support ? "and PSR2" : "but not PSR2");
+	DP_INFO("Panel Supports PSR %s: caps:%0x",
+		dp->caps.psr2_sink_support ? "and PSR2" : "but not PSR2", psr_caps);
 }
 
 static void trilin_dp_psr_enable_sink(struct trilin_dp *dp,
@@ -1227,7 +1233,7 @@ static void trilin_dp_psr_enable_sink(struct trilin_dp *dp,
 	int ret;
 	struct trilin_connector *conn = dp_panel ? dp_panel->connector : NULL;
 
-	if (!dp->caps.psr_sink_support || !dp->psr_default_on
+	if (!dp->caps.psr_sink_support || !dp->psr_config_on
 		|| !conn || conn->vrr.enable)
 		return;
 
@@ -1259,7 +1265,7 @@ static void trilin_dp_psr_enable_sink(struct trilin_dp *dp,
 	trilin_dp_write(dp, TRILIN_DPTX_SRC0_PSR_3D_ENABLE, 0x1);
 	usleep_range(100, 200);
 	dp->psr.enable = true;
-	trilin_dp_power_on_delay_ms = DEFUALT_DP_POWER_ON_DELAY_MS / 2;
+	trilin_dp_power_on_delay_ms = 1;
 	DP_DEBUG("end");
 }
 
@@ -1281,7 +1287,7 @@ static void trilin_dp_psr_disable_sink(struct trilin_dp *dp)
 }
 
 static
-void trilin_dp_wait_psr_status_ready(struct trilin_dp *dp, bool psr_enable)
+bool trilin_dp_wait_psr_status_ready(struct trilin_dp *dp, bool psr_enable)
 {
 	int i = 0;
 	u8 psr_status;
@@ -1302,10 +1308,11 @@ void trilin_dp_wait_psr_status_ready(struct trilin_dp *dp, bool psr_enable)
 			usleep_range(1000, 1100);
 			if (i++ == 150) {
 				DP_WARN("psr_status=%d timeout(150ms)", psr_status);
-				break;
+				return false;
 			}
 		}
 	}
+	return true;
 }
 
 void trilin_dp_psr_enable(struct trilin_dp *dp,
@@ -1323,22 +1330,37 @@ void trilin_dp_psr_enable(struct trilin_dp *dp,
 	}
 
 	ret = drm_dp_dpcd_readb(&dp->aux, DP_PSR_STATUS, &psr_status);
-	if (ret != 1)
+	if (ret != 1) {
 		DP_ERR("Failed to read psr status %d\n", ret);
-	else if (psr_status == DP_PSR_SINK_ACTIVE_RFB) {
+		goto err;
+	} else if (psr_status == DP_PSR_SINK_ACTIVE_RFB) {
 		DP_WARN("psr status is ACTIVE_RFB");
-		return;
+		goto err;
 	}
 
 	trilin_dp_write(dp, TRILIN_DPTX_SRC0_PSR_STATE, 0x1);
-	trilin_dp_wait_psr_status_ready(dp, true);
-	//trilin_dp_write(dp, TRILIN_DPTX_SRC0_PSR_STATE, 0x3); //single frame update
+	if (!trilin_dp_wait_psr_status_ready(dp, true))
+		goto err;
+
+	/* TODO: single frame update support */
+	/* trilin_dp_write(dp, TRILIN_DPTX_SRC0_PSR_STATE, 0x3); */
+
 	if (!dp->psr.main_link_keep_active) {
 		if (phy->phy_ops)
 			phy->phy_ops->power(dp, trilin_power_a3);
+		/* 5 idle patterns needs TRILIN_DPTX_VIDEO_STREAM_ENABLE 0 */
+		trilin_dp_write(dp, TRILIN_DPTX_VIDEO_STREAM_ENABLE, 0x0);
 	}
+
 	dp->psr.active = true;
 	DP_DEBUG("end");
+	return;
+
+err:
+	trilin_dp_write(dp, TRILIN_DPTX_SRC0_PSR_STATE, 0x0);
+	dp->psr.active = false;
+	dp->psr_config_on = false;
+	dp->psr_default_on = 0;
 }
 
 void trilind_dp_psr_disable(struct trilin_dp *dp,
@@ -1356,8 +1378,13 @@ void trilind_dp_psr_disable(struct trilin_dp *dp,
 			phy->phy_ops->power(dp, trilin_power_a2);
 			phy->phy_ops->power(dp, trilin_power_a0);
 		}
-		/*Note: For PSR, msleep 2ms not 4ms.*/
 		trilin_dpcd_power_up(dp);
+		/* Send 5 idle patterns for PSR exit */
+		trilin_dp_write(dp, TRILIN_DPTX_DISABLE_SCRAMBLING, 1);
+		trilin_dp_write(dp, TRILIN_DPTX_TRAINING_PATTERN_SET, 0x1);
+		usleep_range(500, 600);
+		trilin_dp_write(dp, TRILIN_DPTX_TRAINING_PATTERN_SET, DP_TRAINING_PATTERN_DISABLE);
+		trilin_dp_write(dp, TRILIN_DPTX_DISABLE_SCRAMBLING, 0);
 	}
 
 	ret = drm_dp_dpcd_readb(&dp->aux, DP_PSR_STATUS, &psr_status);
@@ -1365,12 +1392,24 @@ void trilind_dp_psr_disable(struct trilin_dp *dp,
 		DP_ERR("Failed to read psr status %d\n", ret);
 		return;
 	} else if (psr_status == DP_PSR_SINK_INACTIVE) {
-		DP_INFO("sink inactive, skip disable psr");
-		return;
+		DP_WARN("sink inactive, skip disable psr");
+		trilin_dp_write(dp, TRILIN_DPTX_VIDEO_STREAM_ENABLE, 0x1);
+		trilin_dp_write(dp, TRILIN_DPTX_SRC0_PSR_STATE, 0x0);
+		goto end;
 	}
-	trilin_dp_write(dp, TRILIN_DPTX_SRC0_PSR_STATE, 0x0);
-	trilin_dp_wait_psr_status_ready(dp, false);
 
+	trilin_dp_write(dp, TRILIN_DPTX_VIDEO_STREAM_ENABLE, 0x1);
+	usleep_range(50, 60);
+	trilin_dp_write(dp, TRILIN_DPTX_SRC0_PSR_STATE, 0x0);
+	if (!trilin_dp_wait_psr_status_ready(dp, false))
+		goto end;
+
+	dp->psr.active = false;
+	return;
+
+end:
+	dp->psr_config_on = false;
+	dp->psr_default_on = 0;
 	dp->psr.active = false;
 	DP_DEBUG("end");
 }
@@ -1627,7 +1666,7 @@ int trilin_dp_panel_setup_hdr_sdp(struct trilin_dp *dp,
 	return 0;
 }
 
-void trilin_dp_panel_hw_cfg(struct trilin_dp *dp,
+static void trilin_dp_panel_hw_cfg(struct trilin_dp *dp,
 			    struct trilin_dp_panel *dp_panel)
 {
 	struct trilin_connector *conn = dp_panel->connector;
@@ -2110,6 +2149,7 @@ static int trilin_dp_core_off(struct trilin_dp *dp)
 			0, sizeof(struct trilin_dp_mst_ch_slot_info) * dp->max_streams);
 
 	dp->state &= ~DP_STATE_READY;
+	dp->state &= ~DP_STATE_INIT_TRAIN;
 
 	return rc;
 }
@@ -2363,7 +2403,6 @@ static int reset_dp_and_reinit(struct trilin_dp *dp)
 int trilin_dp_host_init(struct trilin_dp *dp)
 {
 	int rc = 0;
-	struct trilin_phy_t *phy = &dp->phy;
 
 	DP_DEBUG("enter\n");
 	if (dp->state & DP_STATE_INITIALIZED) {
@@ -2389,10 +2428,6 @@ int trilin_dp_host_init(struct trilin_dp *dp)
 	/* log this as it results from user action of cable connection */
 	DP_INFO("[OK.]\n");
 	return rc;
-err_out:
-	if (phy->phy_ops)
-		phy->phy_ops->exit(dp);
-	return rc;
 }
 
 static int trilin_dp_host_init_from_bootloader(struct trilin_dp *dp)
@@ -2407,8 +2442,8 @@ static int trilin_dp_host_init_from_bootloader(struct trilin_dp *dp)
 
 	/* add force to detect to sync call detect. */
 	drm_helper_probe_detect(&dp->connector.base, NULL, false);
-	/* then call the hpd envent */
-	schedule_delayed_work(&dp->hpd_event_work, 0);
+	/* then call the hpd event - use freezable workqueue */
+	queue_delayed_work(system_freezable_wq, &dp->hpd_event_work, 0);
 	return rc;
 }
 
@@ -2710,12 +2745,13 @@ static irqreturn_t trilin_dp_irq_handler(int irq, void *data)
 		u32 delay = 0;
 		if (trilin_dp_get_hpd_state(dp))
 			delay = dp->delay_after_hpd;
-		schedule_delayed_work(&dp->hpd_event_work,
-				      msecs_to_jiffies(delay));
+		/* Use freezable workqueue to prevent races during suspend */
+		queue_delayed_work(system_freezable_wq, &dp->hpd_event_work,
+				   msecs_to_jiffies(delay));
 	}
 
 	if (status & TRILIN_DPTX_INTERRUPT_HPD_IRQ)
-		schedule_delayed_work(&dp->hpd_irq_work, 0);
+		queue_delayed_work(system_freezable_wq, &dp->hpd_irq_work, 0);
 
 	return IRQ_HANDLED;
 }
@@ -2724,13 +2760,87 @@ static irqreturn_t trilin_dp_irq_handler(int irq, void *data)
  * Common function for trilin_drm.c and trilin_drm_mst.c
  */
 
+/*
+ * trilin_dp_pm_resume_early - Early resume to force connector state reset
+ *
+ * This function uses DRM_MODESET_LOCK_ALL to safely manipulate the atomic
+ * state during resume. It forces all connectors to disconnected state,
+ * which ensures a clean state for the subsequent complete phase.
+ */
+int trilin_dp_pm_resume_early(struct trilin_dp *dp)
+{
+	struct drm_connector *connector = &dp->connector.base;
+	struct drm_device *dev = connector->dev;
+	struct drm_modeset_acquire_ctx ctx;
+	struct drm_atomic_state *old_state = dev->mode_config.suspend_state;
+	struct drm_atomic_state *new_state = NULL;
+	struct drm_connector_state *conn_state;
+	struct drm_connector *conn;
+	int ret, i;
+
+	DP_INFO("enter");
+
+	if (IS_ERR(old_state)) {
+		DP_ERR("old state err");
+		return PTR_ERR(old_state);
+	}
+
+	if (!old_state) {
+		DP_ERR("old state null");
+		return -EINVAL;
+	}
+
+	/* Force status disconnected with proper modeset locking */
+	DRM_MODESET_LOCK_ALL_BEGIN(dev, ctx, 0, ret);
+	new_state = drm_atomic_helper_duplicate_state(dev, &ctx);
+
+	if (IS_ERR(new_state)) {
+		DP_ERR("state duplication failed");
+		goto unlock;
+	}
+
+	for_each_new_connector_in_state(new_state, conn, conn_state, i) {
+		ret = drm_atomic_set_crtc_for_connector(conn_state, NULL);
+		if (ret) {
+			DP_ERR("set crtc null failed");
+			goto state_put;
+		}
+		conn->status = connector_status_disconnected;
+		drm_connector_update_edid_property(conn, NULL);
+		drm_mode_prune_invalid(dev, &conn->modes, false);
+	}
+
+	drm_atomic_state_put(old_state);
+	dev->mode_config.suspend_state = new_state;
+	new_state = NULL;
+
+state_put:
+	if (new_state)
+		drm_atomic_state_put(new_state);
+unlock:
+	DRM_MODESET_LOCK_ALL_END(dev, ctx, ret);
+	return ret;
+}
+
+/*
+ * trilin_dp_pm_prepare - Prepare for system suspend
+ *
+ * Note: mutex must be released before cancel_delayed_work_sync() to avoid
+ * deadlock. The work callbacks may need session_lock, and waiting for them
+ * to complete while holding the lock would deadlock.
+ */
 int trilin_dp_pm_prepare(struct trilin_dp *dp)
 {
 	mutex_lock(&dp->session_lock);
 	DP_DEBUG("enter");
 	trilin_dp_mst_suspend(dp);
+	mutex_unlock(&dp->session_lock);
+
+	/* Release lock before sync - work callbacks may need it */
 	cancel_delayed_work_sync(&dp->hpd_irq_work);
 	cancel_delayed_work_sync(&dp->hpd_event_work);
+
+	mutex_lock(&dp->session_lock);
 	disable_irq(dp->irq);
 	dp->state |= DP_STATE_SUSPENDED;
 	if (!dp->active_stream_cnt) {
@@ -2738,7 +2848,7 @@ int trilin_dp_pm_prepare(struct trilin_dp *dp)
 		trilin_dp_host_deinit(dp);
 	}
 	dp->status = connector_status_unknown;
-	dp->plugin = false;
+	dp->state &= ~DP_STATE_CONNECTED;
 	mutex_unlock(&dp->session_lock);
 	return 0;
 }
@@ -2867,7 +2977,8 @@ int trilin_dp_prepare(struct trilin_dp *dp)
 			goto end;
 		}
 	} else if (dp->state & DP_STATE_INIT_TRAIN){
-		reset_dp_and_reinit(dp); //enable dp reset...
+		reset_dp_and_reinit(dp);
+		usleep_range(100, 200);
 	}
 
 	if (!trilin_dp_is_ready(dp)) {
@@ -2888,11 +2999,11 @@ int trilin_dp_enable(struct trilin_dp *dp, struct trilin_dp_panel *dp_panel)
 	DP_DEBUG("enter\n");
 	mutex_lock(&dp->session_lock);
 	/*
-	 * If DP_STATE_INITIALIZED is not set, we should not do any HW
-	 * programming.
+	 * If DP_STATE_INITIALIZED or DP_STATE_READY is not set, we should
+	 * not do any HW programming.
 	 */
-	if (!(dp->state & DP_STATE_INITIALIZED)) {
-		DP_ERR("[host not ready]");
+	if (!(dp->state & DP_STATE_INITIALIZED) || !(dp->state & DP_STATE_READY)) {
+		DP_WARN("[host not ready]");
 		goto end;
 	}
 
@@ -3259,6 +3370,7 @@ int trilin_dp_probe(struct trilin_dpsub *dpsub, struct drm_device *drm)
 
 	device_property_read_u32(dev, "cix,dp-psr-default-on", &psr_default_on);
 	dp->psr_default_on = !!psr_default_on;
+	dp->psr_config_on = dp->psr_default_on;
 
 	dp->fasttrain_default_on =
 			device_property_read_bool(dev, "cix,dp-fasttrain-default-on");
