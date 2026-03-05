@@ -11,6 +11,12 @@ message. Run `git log --oneline` to see the full history.
 ## What Works
 
 - **GPU** — Panthor (Mali-G720-Immortalis), render node at /dev/dri/renderD128
+- **Display** — Native DPU pipeline: linlondp → trilin DPTX → DP/HDMI, 1920x1080
+  - ACPI graph endpoint resolution (patch 0098)
+  - USB-DP combo PHY (CIXH2033) for DP link training
+  - GPU _CCA override for correct DMA coherency (patch 0115)
+  - ACE-Lite coherency + NC memattr for GPU (patch 0117)
+  - DPU render node removed to avoid conflict with Panthor (patch 0116)
 - **Audio** — HDA via ALC269VC, headphone jack on pin 0x15 (MS-R1 specific fixup)
 - **PCIe/NVMe** — SMMU bypass STEs for Sky1 PCIe (patch 0118)
 - **USB** — USB/PHY drivers (patch 0004)
@@ -18,10 +24,7 @@ message. Run `git log --oneline` to see the full history.
 
 ## What Doesn't Work Yet
 
-- **Display** — linlondp DPU loads but can't find DPTX connectors (ACPI graph
-  endpoint resolution failing). Display currently runs on simpledrm (UEFI GOP
-  framebuffer), not the native DPU.
-- **HDMI/DP audio** — depends on display working
+- **HDMI/DP audio** — not yet attempted (display pipeline is working, so this is now possible)
 
 ## Patches Applied
 
