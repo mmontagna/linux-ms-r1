@@ -17,6 +17,7 @@
 //------------------------------------------------------------------------------
 
 #include <drm/drm_atomic_helper.h>
+#include <drm/drm_bridge.h>
 #include <drm/drm_crtc.h>
 #include <drm/drm_device.h>
 #include <drm/drm_edid.h>
@@ -169,7 +170,7 @@ static int trilin_dp_connector_atomic_check(struct drm_connector *conn,
 	if (IS_ERR(new_crtc_state))
 		return PTR_ERR(new_crtc_state);
 
-	if (dp->caps.psr_sink_support && dp->psr_default_on)
+	if (dp->caps.psr_sink_support && dp->psr_config_on)
 		new_con_state->self_refresh_aware = true;
 
 	if (new_crtc_state->self_refresh_active && !dp->psr.enable) {
@@ -877,6 +878,37 @@ static bool compute_available_clock_rate(struct trilin_dp *dp,
 	return false;
 }
 
+/*
+ * Select the optimal link rate for the given mode and bpp.
+ *
+ * Instead of picking the absolute minimum link rate that can carry the pixel
+ * clock, this function selects a rate with adequate bandwidth margin. A link
+ * rate is considered adequate when the available bandwidth exceeds the required
+ * pixel clock by at least 5%, accounting for SSC jitter and protocol overhead.
+ * If no rate meets the margin threshold, the highest supported rate is used.
+ */
+static int select_link_rate(struct trilin_dp *dp, int clock, int bpp)
+{
+	int max_rate = dp->link_config.max_rate;
+	u8 max_lanes = dp->link_config.max_lanes;
+	int i, capacity;
+	int best_rate = max_rate;
+
+	for (i = 0; i < ARRAY_SIZE(DP_COMMON_LINK_RATES); i++) {
+		if (DP_COMMON_LINK_RATES[i] > max_rate)
+			break;
+		capacity = trilin_dp_max_rate(DP_COMMON_LINK_RATES[i],
+					      max_lanes, bpp);
+		/* Require 5% margin over pixel clock for SSC and overhead */
+		if (clock * 100 <= capacity * 95) {
+			best_rate = DP_COMMON_LINK_RATES[i];
+			break;
+		}
+	}
+
+	return best_rate;
+}
+
 int trilin_dp_encoder_compute_config(struct drm_encoder *encoder,
 				  struct drm_crtc_state *crtc_state,
 				  struct drm_connector_state *connector_state,
@@ -894,10 +926,9 @@ int trilin_dp_encoder_compute_config(struct drm_encoder *encoder,
 	int color_format;// = BIT(__ffs(info->color_formats));
 	int info_formats = info->color_formats;
 	bool success = false;
-	int rate, max_rate = dp->link_config.max_rate;
 	u8 link_rate_bw_code, i;
 	u8 max_lanes = dp->link_config.max_lanes;
-	int link_rate = max_rate;
+	int link_rate = dp->link_config.max_rate;
 
 	if (!(info_formats & DRM_COLOR_FORMAT_RGB444)) {
 		info_formats |= DRM_COLOR_FORMAT_RGB444;
@@ -944,25 +975,18 @@ int trilin_dp_encoder_compute_config(struct drm_encoder *encoder,
 
 	kcrtc_st->output_format = color_format; //Let DPU to know the format.
 
-	if (!dp->mst.mst_active) {
-		for (i = 0; i < ARRAY_SIZE(DP_COMMON_LINK_RATES); i++) {
-			if (DP_COMMON_LINK_RATES[i] > max_rate)
-				break;
-			rate = trilin_dp_max_rate(DP_COMMON_LINK_RATES[i], max_lanes, bpp);
-			if (adjusted_mode->clock <= rate) {
-				link_rate = DP_COMMON_LINK_RATES[i];
-				break;
-			}
-		}
-	}
+	if (!dp->mst.mst_active)
+		link_rate = select_link_rate(dp, adjusted_mode->clock, bpp);
 
 	link_rate_bw_code = drm_dp_link_rate_to_bw_code(link_rate);
 
-	DP_DEBUG(
-		"Note: disp->bpc(%d) bpc(%d) bpp(%d) colorspace=%d clock=%d format=0x%0x color_formats=%0x link_rate_bw=%0x %d request_max_bpc=%d\n",
-		info->bpc, bpc, bpp, colorspace, adjusted_mode->clock,
-		color_format, info->color_formats, link_rate_bw_code, link_rate,
-		connector_state->max_requested_bpc);
+	DP_INFO("mode %s clock=%d bpc=%d bpp=%d link_rate=%d (%s) lanes=%d max_bpc=%d\n",
+		adjusted_mode->name, adjusted_mode->clock, bpc, bpp,
+		link_rate,
+		link_rate == 810000 ? "HBR3" :
+		link_rate == 540000 ? "HBR2" :
+		link_rate == 270000 ? "HBR" : "RBR",
+		max_lanes, connector_state->max_requested_bpc);
 
 	ret = trilin_dp_mode_configure(dp, adjusted_mode->clock, link_rate_bw_code, bpp, false);
 	if (ret < 0)
@@ -977,7 +1001,7 @@ int trilin_dp_encoder_compute_config(struct drm_encoder *encoder,
 	return 0;
 }
 
-int trilin_dp_encoder_atomic_check(struct drm_encoder *encoder,
+static int trilin_dp_encoder_atomic_check(struct drm_encoder *encoder,
 				  struct drm_crtc_state *crtc_state,
 				  struct drm_connector_state *connector_state)
 {
@@ -1098,6 +1122,20 @@ void trilin_dp_encoder_atomic_mode_set(
 			dp->pixel_per_cycle = 1;
 	}
 	trilin_dp_rcsu_cfg_adapter(dp, connector_state);
+
+	/* Disable PSR in 2ppc mode */
+	if (dp->pixel_per_cycle == 2
+		&& dp->psr_config_on && dp->caps.psr_sink_support) {
+		dp->psr_config_on = false;
+		DP_INFO("psr disable in 2ppc mode");
+	} else {
+		dp->psr_config_on = dp->psr_default_on;
+		DP_DEBUG("psr_config_on: %d", dp->psr_config_on);
+	}
+	if (dp->caps.psr_sink_support && dp->psr_config_on)
+		connector_state->self_refresh_aware = true;
+	else
+		connector_state->self_refresh_aware = false;
 }
 
 static const struct drm_encoder_helper_funcs trilin_dp_encoder_helper_funcs = {
@@ -1162,8 +1200,23 @@ int trilin_dp_drm_init(struct trilin_dpsub *dpsub)
 	drm_encoder_helper_add(encoder, &trilin_dp_encoder_helper_funcs);
 
 	connector->polled = DRM_CONNECTOR_POLL_HPD;
-	if (dp->edp_panel)
+	if (dp->edp_panel) {
 		drm_mode_connector = DRM_MODE_CONNECTOR_eDP;
+	} else if (dp->next_bridge) {
+		ret = drm_bridge_attach(encoder, dp->next_bridge, NULL,
+					DRM_BRIDGE_ATTACH_NO_CONNECTOR);
+		if (!ret) {
+			/* Walk chain to terminal bridge for connector type */
+			struct drm_bridge *b;
+
+			for (b = dp->next_bridge;
+			     drm_bridge_get_next_bridge(b);
+			     b = drm_bridge_get_next_bridge(b))
+				;
+			if (b->type)
+				drm_mode_connector = b->type;
+		}
+	}
 
 	ret = drm_connector_init(encoder->dev, connector,
 				 &trilin_dp_connector_funcs,

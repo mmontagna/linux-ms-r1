@@ -16,6 +16,7 @@
 //	along with this program. If not, see <http://www.gnu.org/licenses/>.
 //------------------------------------------------------------------------------
 #include <drm/drm_atomic_helper.h>
+#include <drm/drm_bridge.h>
 #include <drm/drm_device.h>
 //#include <drm/display/drm_dp_helper.h>
 #include <drm/drm_of.h>
@@ -122,7 +123,6 @@ static int trilin_dptx_cix_bind(struct device *comp, struct device *master,
 	void *np;
 	const void *match;
 	struct drm_device *drm = master_data;
-	struct trilin_dptx_pdata *pdata;
 	struct trilin_dptx_cix_dev *cix_dptx = dev_get_drvdata(comp);
 	struct drm_encoder *encoder;
 	struct trilin_dpsub *dpsub;
@@ -145,16 +145,10 @@ static int trilin_dptx_cix_bind(struct device *comp, struct device *master,
 	if (!np)
 		return -ENODEV;
 
-	if (has_acpi_companion(comp)) {
+	if (has_acpi_companion(comp))
 		match = acpi_device_get_match_data(comp);
-		pdata = (struct trilin_dptx_pdata *)(((struct acpi_device_id *)
-							      match)
-							     ->driver_data);
-	} else {
+	else
 		match = of_match_node(trilin_dptx_dt_ids, np);
-		pdata = (struct trilin_dptx_pdata
-				 *)(((struct of_device_id *)match)->data);
-	}
 
 	if (unlikely(!match))
 		return -ENODEV;
@@ -165,6 +159,19 @@ static int trilin_dptx_cix_bind(struct device *comp, struct device *master,
 	ret = trilin_dp_probe(dpsub, drm);
 	if (ret)
 		return ret;
+
+	/* Look for downstream bridge on output port (port 2) */
+	{
+		struct drm_bridge *bridge;
+
+		bridge = devm_drm_of_get_bridge(comp, comp->of_node, 2, 0);
+		if (IS_ERR(bridge)) {
+			if (PTR_ERR(bridge) == -EPROBE_DEFER)
+				return -EPROBE_DEFER;
+			bridge = NULL;
+		}
+		dpsub->dp->next_bridge = bridge;
+	}
 
 	ret = trilin_dp_drm_init(dpsub);
 	if (ret)
@@ -332,7 +339,12 @@ static void trilin_dptx_cix_remove(struct platform_device *pdev)
 #ifdef CONFIG_PM
 static int trilin_dptx_pm_suspend(struct device *dev)
 {
-	/* TODO */
+	dev_info(dev, "%s\n", __func__);
+	return 0;
+}
+
+static int trilin_dptx_pm_prepare(struct device *dev)
+{
 	struct trilin_dptx_cix_dev *cix_dptx = dev_get_drvdata(dev);
 	struct trilin_dpsub *dpsub = &cix_dptx->dpsub;
 	struct trilin_dp *dp = dpsub->dp;
@@ -342,24 +354,38 @@ static int trilin_dptx_pm_suspend(struct device *dev)
 	return 0;
 }
 
-static int trilin_dptx_pm_resume(struct device *dev)
+static int trilin_dptx_pm_resume_early(struct device *dev)
 {
-	/* TODO */
 	struct trilin_dptx_cix_dev *cix_dptx = dev_get_drvdata(dev);
 	struct trilin_dpsub *dpsub = &cix_dptx->dpsub;
 	struct trilin_dp *dp = dpsub->dp;
 
 	if (dp)
-		return trilin_dp_pm_complete(dp);
+		return trilin_dp_pm_resume_early(dp);
 	return 0;
+}
+
+static int trilin_dptx_pm_resume(struct device *dev)
+{
+	dev_info(dev, "%s\n", __func__);
+	return 0;
+}
+
+static void trilin_dptx_pm_complete(struct device *dev)
+{
+	struct trilin_dptx_cix_dev *cix_dptx = dev_get_drvdata(dev);
+	struct trilin_dpsub *dpsub = &cix_dptx->dpsub;
+	struct trilin_dp *dp = dpsub->dp;
+
+	if (dp)
+		trilin_dp_pm_complete(dp);
 }
 
 static const struct dev_pm_ops trilin_dptx_pm_ops = {
 	SET_SYSTEM_SLEEP_PM_OPS(trilin_dptx_pm_suspend, trilin_dptx_pm_resume)
-	//SET_RUNTIME_PM_OPS(trilin_dptx_runtime_suspend,
-	//		trilin_dptx_runtime_resume, NULL)
-	//.prepare = trilin_dptx_pm_prepare,
-	//.complete = trilin_dptx_pm_complete,
+	.prepare = trilin_dptx_pm_prepare,
+	.complete = trilin_dptx_pm_complete,
+	.resume_early = trilin_dptx_pm_resume_early,
 };
 #endif
 
