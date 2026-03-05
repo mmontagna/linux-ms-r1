@@ -1,0 +1,163 @@
+# MinisForum MS-R1 (CIX Sky1 / CP8180) Kernel Build Guide
+
+## Source Tree
+
+This is a vanilla Linux 6.19 kernel with CIX Sky1 BSP patches applied
+incrementally. Each patch/fix is a separate git commit with a descriptive
+message. Run `git log --oneline` to see the full history.
+
+**Hardware:** MinisForum MS-R1, CIX P1 (CP8180) ARM SoC, ACPI boot.
+
+## What Works
+
+- **GPU** — Panthor (Mali-G720-Immortalis), render node at /dev/dri/renderD128
+- **Audio** — HDA via ALC269VC, headphone jack on pin 0x15 (MS-R1 specific fixup)
+- **PCIe/NVMe** — SMMU bypass STEs for Sky1 PCIe (patch 0118)
+- **USB** — USB/PHY drivers (patch 0004)
+- **WiFi** — mt7921e (upstream driver, works out of the box)
+
+## What Doesn't Work Yet
+
+- **Display** — linlondp DPU loads but can't find DPTX connectors (ACPI graph
+  endpoint resolution failing). Display currently runs on simpledrm (UEFI GOP
+  framebuffer), not the native DPU.
+- **HDMI/DP audio** — depends on display working
+
+## Patches Applied
+
+~100 patches from the CIX Sky1 BSP, plus MS-R1 specific fixes. Skipped
+patches (not applicable or not needed):
+
+- Device Tree patches (17) — MS-R1 boots ACPI, not DT
+- Script/tooling patches (8) — not kernel code
+- r8125/r8126 networking (5) — RTL8127 works with upstream r8169
+- mm movable_ops (1) — Mali GPU specific, not needed
+
+The IOMMU/SMMU patches (0011, 0033, 0040, 0118) were initially skipped but
+later added because patch 0118 (ACPI boot-active bypass STEs) is required
+for PCIe/NVMe to work during SMMU initialization.
+
+## Build
+
+```bash
+cd /home/marco/kernel-build/linux-6.19-vanilla
+
+# Full build (first time or after config changes)
+make -j$(nproc)
+
+# The kernel version will be shown by:
+make -s kernelrelease
+```
+
+The `.config` is already set up. If you need to change it:
+```bash
+make menuconfig    # or nconfig
+make -j$(nproc)
+```
+
+### LOCALVERSION
+
+The kernel version string is controlled by `CONFIG_LOCALVERSION` in `.config`.
+The `+` suffix is added automatically by git (dirty tree = `+`).
+
+To change the label:
+```bash
+scripts/config --set-str LOCALVERSION "-your-label-here"
+make syncconfig
+make -s kernelrelease   # verify
+make -j$(nproc)
+```
+
+## Install
+
+```bash
+KREL=$(make -s kernelrelease)
+
+# 1. Install modules
+sudo make modules_install
+
+# 2. Copy kernel image (MUST be vmlinuz.efi, NOT arch/arm64/boot/Image)
+sudo cp arch/arm64/boot/vmlinuz.efi "/boot/vmlinuz-${KREL}"
+sudo cp System.map "/boot/System.map-${KREL}"
+sudo cp .config "/boot/config-${KREL}"
+
+# 3. Generate initramfs (required — NVMe is a module)
+sudo update-initramfs -c -k "${KREL}"
+
+# 4. Update GRUB
+sudo update-grub
+```
+
+## Set as Default Boot Kernel
+
+The `+` in the version string breaks `sed`, so use python to set GRUB_DEFAULT:
+
+```bash
+KREL=$(make -s kernelrelease)
+
+sudo python3 -c "
+path = '/etc/default/grub'
+entry = 'gnulinux-advanced-2b13c13c-0691-40e9-9be2-3c2770304568>gnulinux-${KREL}-advanced-2b13c13c-0691-40e9-9be2-3c2770304568'
+with open(path, 'r') as f:
+    lines = f.readlines()
+with open(path, 'w') as f:
+    for line in lines:
+        if line.startswith('GRUB_DEFAULT='):
+            f.write(f'GRUB_DEFAULT=\"{entry}\"\n')
+        else:
+            f.write(line)
+"
+
+sudo update-grub
+sudo reboot
+```
+
+Or for a one-shot test boot (reverts to previous default on next reboot):
+```bash
+KREL=$(make -s kernelrelease)
+sudo grub-reboot "gnulinux-advanced-2b13c13c-0691-40e9-9be2-3c2770304568>gnulinux-${KREL}-advanced-2b13c13c-0691-40e9-9be2-3c2770304568"
+sudo reboot
+```
+
+## Common Pitfalls
+
+1. **Wrong kernel image format** — Always use `arch/arm64/boot/vmlinuz.efi`
+   (~17MB compressed EFI stub). Never use `arch/arm64/boot/Image` (~68MB
+   uncompressed) — it causes a black screen on UEFI/GRUB boot.
+
+2. **Missing initramfs** — NVMe is built as a module (`CONFIG_BLK_DEV_NVME=m`).
+   Without an initramfs, the kernel can't find the root filesystem and panics
+   with "unable to mount root fs on unknown block(0,0)".
+
+3. **GRUB_DEFAULT gets wiped** — The `+` in the kernel version breaks shell
+   pattern matching in `sed`. Use the python method above, or `grub-reboot`
+   for testing.
+
+4. **BTF validation errors** — If you replace a single module built in a
+   different environment, strip BTF: `sudo objcopy --remove-section=.BTF module.ko`
+
+5. **WiFi dies after reading sensors** — Do NOT run `sensors` or read
+   `mt7921_phy0-pci-6100` hwmon. It kills the WiFi radio. If it happens:
+   `sudo modprobe -r mt7921e && sudo modprobe mt7921e`
+
+## Single Module Replacement (without full rebuild)
+
+If you only changed one driver and want to avoid a full reboot cycle:
+
+```bash
+KREL=$(uname -r)
+
+# Build just the module
+make -j$(nproc) M=path/to/module/dir
+
+# Strip BTF if building against a different tree
+sudo objcopy --remove-section=.BTF path/to/module.ko
+
+# Install
+sudo cp path/to/module.ko /lib/modules/${KREL}/kernel/path/to/module.ko
+sudo depmod ${KREL}
+
+# Reload (if possible — some modules can't be unloaded)
+sudo modprobe -r module_name
+sudo modprobe module_name
+```
