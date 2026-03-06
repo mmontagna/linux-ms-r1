@@ -22,9 +22,20 @@ message. Run `git log --oneline` to see the full history.
 - **USB** — USB/PHY drivers (patch 0004)
 - **WiFi** — mt7921e (upstream driver, works out of the box)
 
-## What Doesn't Work Yet
+- **HDMI/DP audio** — sky1 sound card with 3 HDMI/DP outputs (card 1)
+- **GPU DVFS** — SCMI perf domain scaling 72–1000 MHz (simple_ondemand governor)
+- **Fan control** — hwmon driver (cix_fan) with auto/full/off modes via pwm1_enable
 
-- **HDMI/DP audio** — not yet attempted (display pipeline is working, so this is now possible)
+## Config Options to Set on Fresh Builds
+
+These are not in any defconfig and must be enabled manually:
+
+```bash
+scripts/config --set-val CONFIG_ARM_SCMI_PERF_DOMAIN y
+scripts/config --set-val CONFIG_ARM_SCMI_POWER_DOMAIN y
+scripts/config --module CONFIG_SENSORS_CIX_FAN
+make syncconfig
+```
 
 ## Patches Applied
 
