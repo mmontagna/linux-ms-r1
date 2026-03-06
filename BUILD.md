@@ -156,8 +156,14 @@ sudo reboot
 
 ## Deployment Notes
 
-HDMI/DP audio requires a PipeWire quantum of 2048 to avoid stutter. This is
-a userspace config, not part of the kernel. On new installs, copy the drop-in:
+**GRUB boot parameters** — Add to `GRUB_CMDLINE_LINUX_DEFAULT` in `/etc/default/grub`:
+
+    pcie_aspm=force pcie_aspm.policy=powersave
+
+This enables PCIe ASPM power saving (~3W reduction at idle). Run `sudo update-grub`
+after editing.
+
+**PipeWire config** — HDMI/DP audio requires a quantum of 2048 to avoid stutter:
 
 ```bash
 sudo mkdir -p /etc/pipewire/pipewire.conf.d
