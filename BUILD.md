@@ -26,15 +26,15 @@ message. Run `git log --oneline` to see the full history.
 - **GPU DVFS** — SCMI perf domain scaling 72–1000 MHz (simple_ondemand governor)
 - **Fan control** — hwmon driver (cix_fan) with auto/full/off modes via pwm1_enable
 
-## Config Options to Set on Fresh Builds
+## Fresh Build from Clean Config
 
-These are not in any defconfig and must be enabled manually:
+A config fragment (`ms-r1.config`) captures all MS-R1 specific options.
+Apply it on top of the arch default:
 
 ```bash
-scripts/config --set-val CONFIG_ARM_SCMI_PERF_DOMAIN y
-scripts/config --set-val CONFIG_ARM_SCMI_POWER_DOMAIN y
-scripts/config --module CONFIG_SENSORS_CIX_FAN
-make syncconfig
+make ARCH=arm64 defconfig
+scripts/kconfig/merge_config.sh .config ms-r1.config
+make -j$(nproc)
 ```
 
 ## Patches Applied
