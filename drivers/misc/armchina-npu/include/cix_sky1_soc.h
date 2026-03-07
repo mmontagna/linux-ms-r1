@@ -17,6 +17,9 @@ struct cix_aipu_priv {
 	struct device_link *opp_dl;
 	struct devfreq_dev_profile devfreq_profile;
 	struct devfreq *devfreq;
+#ifdef CONFIG_ACPI
+	struct acpi_device *acpi_core[CIX_NPU_PD_MAX_NUM];
+#endif
 };
 
 int sky1_npu_pm_runtime_get_sync(struct device *dev);
