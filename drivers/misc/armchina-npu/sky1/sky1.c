@@ -327,6 +327,8 @@ static int sky1_npu_detach_pd(struct device *dev, struct aipu_soc *soc)
 		device_link_del(cix_aipu_priv->link);
 
 	for (int i = 0; i < CIX_NPU_PD_NUM; i++) {
+		if (!cix_aipu_priv->pd_core[i])
+			continue;
 		dev_dbg(dev, "%s\n", cix_npu_pd_names[i]);
 		dev_pm_domain_detach(cix_aipu_priv->pd_core[i], true);
 	}
@@ -381,13 +383,16 @@ static int sky1_npu_probe(struct platform_device *p_dev)
 
 			cix_aipu_priv->pd_core[i] = bus_find_device_by_fwnode(&platform_bus_type, child);
 			if (!cix_aipu_priv->pd_core[i]) {
-				dev_warn(&p_dev->dev, "NPU core %d platform device not found\n", i);
-				continue;
+				struct acpi_device *adev = to_acpi_device_node(child);
+				dev_info(&p_dev->dev, "NPU core %d: no platform dev, using ACPI handle (%s)\n",
+					 i, acpi_device_bid(adev));
+				cix_aipu_priv->acpi_core[i] = adev;
+			} else {
+				pm_runtime_enable(cix_aipu_priv->pd_core[i]);
+				dev_pm_domain_attach(cix_aipu_priv->pd_core[i], true);
+				dev_pm_set_driver_flags(cix_aipu_priv->pd_core[i], DPM_FLAG_NO_DIRECT_COMPLETE);
+				ACPI_COMPANION(cix_aipu_priv->pd_core[i])->power.flags.ignore_parent = true;
 			}
-                	pm_runtime_enable(cix_aipu_priv->pd_core[i]);
-			dev_pm_domain_attach(cix_aipu_priv->pd_core[i], true);
-			dev_pm_set_driver_flags(cix_aipu_priv->pd_core[i], DPM_FLAG_NO_DIRECT_COMPLETE);
-			ACPI_COMPANION(cix_aipu_priv->pd_core[i])->power.flags.ignore_parent = true;
 
                 	i++;
             	}
@@ -417,11 +422,21 @@ static int sky1_npu_probe(struct platform_device *p_dev)
 
     if (has_acpi_companion(&p_dev->dev)) {
 		for (i = 0; i < CIX_NPU_PD_NUM; i++) {
-			if (!cix_aipu_priv->pd_core[i])
-				continue;
-			ret = pm_runtime_resume_and_get(cix_aipu_priv->pd_core[i]);
-			if (ret < 0)
-				goto npu_probe_failed;
+			if (cix_aipu_priv->pd_core[i]) {
+				ret = pm_runtime_resume_and_get(cix_aipu_priv->pd_core[i]);
+				if (ret < 0)
+					goto npu_probe_failed;
+			}
+#ifdef CONFIG_ACPI
+			else if (cix_aipu_priv->acpi_core[i]) {
+				ret = acpi_device_set_power(cix_aipu_priv->acpi_core[i], ACPI_STATE_D0);
+				if (ret) {
+					dev_err(&p_dev->dev, "ACPI power-on core %d failed: %d\n", i, ret);
+					goto npu_probe_failed;
+				}
+				dev_info(&p_dev->dev, "NPU core %d powered on via ACPI\n", i);
+			}
+#endif
 		}
     }
 
@@ -495,13 +510,20 @@ static int sky1_npu_runtime_suspend(struct device *dev)
 
 	if (has_acpi_companion(dev)) {
 		for (int i = 0; i < CIX_NPU_PD_NUM; i++) {
-			if (!cix_aipu_priv->pd_core[i])
-				continue;
-			ret = pm_runtime_put(cix_aipu_priv->pd_core[i]);
-			if (ret < 0) {
-				dev_err(cix_aipu_priv->pd_core[i], "NPU core PM runtime put failed! ret=%d", ret);
-				return ret;
+			if (cix_aipu_priv->pd_core[i]) {
+				ret = pm_runtime_put(cix_aipu_priv->pd_core[i]);
+				if (ret < 0) {
+					dev_err(cix_aipu_priv->pd_core[i], "NPU core PM runtime put failed! ret=%d", ret);
+					return ret;
+				}
 			}
+#ifdef CONFIG_ACPI
+			else if (cix_aipu_priv->acpi_core[i]) {
+				ret = acpi_device_set_power(cix_aipu_priv->acpi_core[i], ACPI_STATE_D3_COLD);
+				if (ret)
+					dev_warn(dev, "ACPI suspend core %d failed: %d\n", i, ret);
+			}
+#endif
 		}
 	}
 
@@ -515,13 +537,22 @@ static int sky1_npu_runtime_resume(struct device *dev)
 
 	if (has_acpi_companion(dev)) {
 		for (int i = 0; i < CIX_NPU_PD_NUM; i++) {
-			if (!cix_aipu_priv->pd_core[i])
-				continue;
-			ret = pm_runtime_get_sync(cix_aipu_priv->pd_core[i]);
-			if (ret < 0) {
-				dev_err(cix_aipu_priv->pd_core[i], "NPU core PM runtime get sync failed! ret=%d", ret);
-				return ret;
+			if (cix_aipu_priv->pd_core[i]) {
+				ret = pm_runtime_get_sync(cix_aipu_priv->pd_core[i]);
+				if (ret < 0) {
+					dev_err(cix_aipu_priv->pd_core[i], "NPU core PM runtime get sync failed! ret=%d", ret);
+					return ret;
+				}
 			}
+#ifdef CONFIG_ACPI
+			else if (cix_aipu_priv->acpi_core[i]) {
+				ret = acpi_device_set_power(cix_aipu_priv->acpi_core[i], ACPI_STATE_D0);
+				if (ret) {
+					dev_err(dev, "ACPI resume core %d failed: %d\n", i, ret);
+					return ret;
+				}
+			}
+#endif
 		}
 	}
 
