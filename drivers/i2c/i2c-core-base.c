@@ -521,8 +521,8 @@ static int i2c_device_probe(struct device *dev)
 				client->flags |= I2C_CLIENT_WAKE;
 		}
 		if (irq == -EPROBE_DEFER) {
-			status = dev_err_probe(dev, irq, "can't get irq\n");
-			goto put_sync_adapter;
+			dev_dbg(dev, "IRQ provider not ready, probing without IRQ\n");
+			irq = 0;
 		}
 
 		if (irq < 0)

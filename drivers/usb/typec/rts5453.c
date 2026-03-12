@@ -52,6 +52,8 @@
 
 #define RTS5453_DATA_STATUS_LEN		6
 
+#define RTS5453_POLL_INTERVAL		2000	/* msecs */
+
 struct rts5453 {
 	struct device *dev;
 	struct regmap *regmap;
@@ -81,6 +83,9 @@ struct rts5453 {
 	enum usb_role role;
 	unsigned long mode;
 	u32 hpd_status;
+
+	/* Polling fallback when no IRQ available */
+	struct delayed_work poll_work;
 };
 
 static const struct regmap_config rts5453_regmap_config = {
@@ -169,12 +174,6 @@ static void rts5453_update_port(struct rts5453 *rts)
 			role = USB_ROLE_HOST;
 		else
 			role = USB_ROLE_HOST;
-	}
-
-	/* Handle debug accessory mode */
-	if (rts->data_status[2] & RTS5453_DEBUG_ACCESSORY) {
-		dev_warn(rts->dev, "Debug accessory mode not supported\n");
-		return;
 	}
 
 	/* Determine mux state and DP status */
@@ -319,6 +318,17 @@ static irqreturn_t rts5453_irq_handler(int irq, void *data)
 	return IRQ_HANDLED;
 }
 
+static void rts5453_poll_work_func(struct work_struct *work)
+{
+	struct rts5453 *rts = container_of(to_delayed_work(work),
+					   struct rts5453, poll_work);
+
+	rts5453_event_handler(rts, false);
+
+	queue_delayed_work(system_power_efficient_wq, &rts->poll_work,
+			   msecs_to_jiffies(RTS5453_POLL_INTERVAL));
+}
+
 static int rts5453_dr_set(struct typec_port *port, enum typec_data_role role)
 {
 	/* RTS5453 doesn't support software-initiated data role swap */
@@ -454,10 +464,15 @@ static int rts5453_probe(struct i2c_client *client)
 
 	rts->role_sw = fwnode_usb_role_switch_get(fwnode);
 	if (IS_ERR(rts->role_sw)) {
-		ret = PTR_ERR(rts->role_sw);
-		if (ret == -EPROBE_DEFER)
-			goto err_put_mux;
-		dev_warn(&client->dev, "No USB role switch: %d\n", ret);
+		/*
+		 * Don't defer: under ACPI the USB controller (CIXH2031)
+		 * declares usb-role-switch but probes via xhci-plat
+		 * (PNP0D10), not cdnsp-plat, so the role switch is never
+		 * registered.  Role switching is non-essential — port
+		 * status, orientation, and DP alt-mode work without it.
+		 */
+		dev_warn(&client->dev, "No USB role switch: %ld\n",
+			 PTR_ERR(rts->role_sw));
 		rts->role_sw = NULL;
 	}
 
@@ -498,7 +513,7 @@ static int rts5453_probe(struct i2c_client *client)
 		goto err_unreg_altmode;
 	}
 
-	/* Setup IRQ */
+	/* Setup IRQ or polling fallback */
 	if (client->irq) {
 		irq_set_status_flags(client->irq, IRQ_DISABLE_UNLAZY);
 		ret = devm_request_threaded_irq(&client->dev, client->irq,
@@ -510,6 +525,13 @@ static int rts5453_probe(struct i2c_client *client)
 			dev_err(&client->dev, "Failed to request IRQ: %d\n", ret);
 			goto err_unreg_altmode;
 		}
+	} else {
+		dev_info(&client->dev,
+			 "No IRQ, using %dms polling for port %d\n",
+			 RTS5453_POLL_INTERVAL, rts->id);
+		INIT_DELAYED_WORK(&rts->poll_work, rts5453_poll_work_func);
+		queue_delayed_work(system_power_efficient_wq, &rts->poll_work,
+				   msecs_to_jiffies(RTS5453_POLL_INTERVAL));
 	}
 
 	device_set_wakeup_capable(&client->dev, true);
@@ -525,7 +547,6 @@ err_unreg_port:
 	typec_unregister_port(rts->port);
 err_put_role_sw:
 	usb_role_switch_put(rts->role_sw);
-err_put_mux:
 	typec_mux_put(rts->mux);
 err_put_sw:
 	typec_switch_put(rts->sw);
@@ -537,6 +558,9 @@ err_put_fwnode:
 static void rts5453_remove(struct i2c_client *client)
 {
 	struct rts5453 *rts = i2c_get_clientdata(client);
+
+	if (!client->irq)
+		cancel_delayed_work_sync(&rts->poll_work);
 
 	if (rts->partner) {
 		typec_unregister_partner(rts->partner);
@@ -553,11 +577,14 @@ static void rts5453_remove(struct i2c_client *client)
 static int rts5453_suspend(struct device *dev)
 {
 	struct i2c_client *client = to_i2c_client(dev);
+	struct rts5453 *rts = i2c_get_clientdata(client);
 
 	if (client->irq) {
 		disable_irq(client->irq);
 		if (device_may_wakeup(dev))
 			enable_irq_wake(client->irq);
+	} else {
+		cancel_delayed_work_sync(&rts->poll_work);
 	}
 
 	return 0;
@@ -576,6 +603,11 @@ static int rts5453_resume(struct device *dev)
 
 	/* Re-read status after resume */
 	rts5453_event_handler(rts, false);
+
+	/* Restart polling if no IRQ */
+	if (!client->irq)
+		queue_delayed_work(system_power_efficient_wq, &rts->poll_work,
+				   msecs_to_jiffies(RTS5453_POLL_INTERVAL));
 
 	return 0;
 }
