@@ -28,22 +28,23 @@ message. Run `git log --oneline` to see the full history.
 
 ## Fresh Build from Clean Config
 
-Start from the Ubuntu base config (NOT defconfig), then apply MS-R1
-overrides on top:
-
 ```bash
-cp ubuntu-base.config .config
-scripts/kconfig/merge_config.sh -m .config ms-r1.config
+cp defconfig-ms-r1 .config
 make olddefconfig
 make -j$(nproc)
 ```
 
-**Why ubuntu-base.config?** The arm64 defconfig is minimal and missing
-many options Ubuntu needs (squashfs compression, AppArmor, seccomp,
-cgroups, device-mapper, etc). Without these, snaps break, security
-confinement fails, and container networking doesn't work. The Ubuntu
-config has all of this already. The `ms-r1.config` fragment only adds
-NVMe=y (boot disk) and CIX-specific overrides.
+`defconfig-ms-r1` is a `savedefconfig` output — a minimal representation
+of all non-default kernel options (~8000 lines). It captures everything:
+CIX BSP drivers, Ubuntu userland requirements (snaps, AppArmor, cgroups,
+squashfs), NVMe built-in for boot, and desktop features.
+
+When updating config, always regenerate with `make savedefconfig` and
+copy the result back to `defconfig-ms-r1`.
+
+`ms-r1.config` is a commented reference listing CIX-specific options.
+It is not used for building — it exists for documentation when porting
+to a new kernel version.
 
 ## Patches Applied
 
