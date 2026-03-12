@@ -28,14 +28,22 @@ message. Run `git log --oneline` to see the full history.
 
 ## Fresh Build from Clean Config
 
-A config fragment (`ms-r1.config`) captures all MS-R1 specific options.
-Apply it on top of the arch default:
+Start from the Ubuntu base config (NOT defconfig), then apply MS-R1
+overrides on top:
 
 ```bash
-make ARCH=arm64 defconfig
-scripts/kconfig/merge_config.sh .config ms-r1.config
+cp ubuntu-base.config .config
+scripts/kconfig/merge_config.sh -m .config ms-r1.config
+make olddefconfig
 make -j$(nproc)
 ```
+
+**Why ubuntu-base.config?** The arm64 defconfig is minimal and missing
+many options Ubuntu needs (squashfs compression, AppArmor, seccomp,
+cgroups, device-mapper, etc). Without these, snaps break, security
+confinement fails, and container networking doesn't work. The Ubuntu
+config has all of this already. The `ms-r1.config` fragment only adds
+NVMe=y (boot disk) and CIX-specific overrides.
 
 ## Patches Applied
 
