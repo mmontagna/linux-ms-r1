@@ -133,6 +133,44 @@ sudo grub-reboot "gnulinux-advanced-2b13c13c-0691-40e9-9be2-3c2770304568>gnulinu
 sudo reboot
 ```
 
+## Ubuntu/Snap/k3s Userland Requirements
+
+The `ms-r1.config` fragment includes options beyond hardware drivers that
+are essential for the Ubuntu userland and k3s cluster membership:
+
+- **SquashFS compression** (LZO, ZSTD, LZ4, XZ) — Snap packages are
+  squashfs images. Without these compression backends, snapd cannot mount
+  any snaps and marks them all "broken". This breaks Chromium, Firefox,
+  and the snap store.
+
+- **AppArmor** — Required for snap confinement. Without it, snaps lose
+  sandbox permissions (namespace creation, file access, networking) and
+  either crash or cannot reach the network.
+
+- **nftables + netfilter xtables** — Modern firewall framework. Required
+  by kube-proxy and iptables-legacy for k3s pod networking rules.
+
+- **VXLAN** — Flannel CNI overlay backend. Without this module, k3s pods
+  have no cross-node networking.
+
+- **Bridge/ebtables** — Container bridge networking and ebtables rules
+  used by CNI plugins.
+
+- **Cgroup networking** (NET_PRIO, NET_CLASSID) — Used by k3s for pod
+  resource management.
+
+- **OverlayFS xino** — Performance optimization for container image layers.
+
+- **FUSE** — Built-in (not module) so it is always available.
+
+- **Compression libraries** (LZ4, LZO, ZSTD) — Used by squashfs, zram,
+  and module compression.
+
+> **Lesson learned:** A minimal kernel config that only includes hardware
+> drivers will break Ubuntu snaps (no squashfs compression + no AppArmor)
+> and k3s networking (no nftables/VXLAN/bridge). The `ms-r1.config` fragment
+> must include these userland requirements alongside the SoC drivers.
+
 ## Common Pitfalls
 
 1. **Wrong kernel image format** — Always use `arch/arm64/boot/vmlinuz.efi`
