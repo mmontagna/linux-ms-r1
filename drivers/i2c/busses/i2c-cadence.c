@@ -1540,6 +1540,7 @@ static int cdns_i2c_probe(struct platform_device *pdev)
 
 	id->adap.owner = THIS_MODULE;
 	id->adap.dev.of_node = pdev->dev.of_node;
+	id->adap.dev.fwnode = dev_fwnode(&pdev->dev);
 	id->adap.algo = &cdns_i2c_algo;
 	id->adap.timeout = CDNS_I2C_TIMEOUT;
 	id->adap.retries = 3;		/* Default retry value. */
